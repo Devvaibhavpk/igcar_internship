@@ -11,7 +11,9 @@ import {
   BarChart3,
   Zap,
   Target,
-  Activity
+  Activity,
+  Info,
+  Server
 } from 'lucide-react';
 
 interface RadioactiveData {
@@ -35,16 +37,24 @@ interface PredictionResponse {
   predicted_district: string;
   confidence_scores: Record<string, number>;
   model_used: string;
-  input_data: RadioactiveData;
+  input_data: Record<string, any>;
 }
 
 interface BothModelsResponse {
   knn_prediction: PredictionResponse;
-  ann_prediction: PredictionResponse;
-  input_data: RadioactiveData;
+  ann_prediction?: PredictionResponse;
+  input_data: Record<string, any>;
+  models_used: string[];
+  note?: string;
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+interface ApiInfo {
+  available_models: string[];
+  districts: string[];
+  features_required: string[];
+}
+
+const API_BASE_URL = 'http://127.0.0.1:8000';
 
 const MLPredictionPage: React.FC = () => {
   const [formData, setFormData] = useState<RadioactiveData>({
@@ -68,6 +78,39 @@ const MLPredictionPage: React.FC = () => {
   const [results, setResults] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('');
+  const [apiInfo, setApiInfo] = useState<ApiInfo | null>(null);
+  const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+
+  // Check server status and get API info on component mount
+  useEffect(() => {
+    checkServerStatus();
+    getApiInfo();
+  }, []);
+
+  const checkServerStatus = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/health`);
+      if (response.ok) {
+        setServerStatus('online');
+      } else {
+        setServerStatus('offline');
+      }
+    } catch (error) {
+      setServerStatus('offline');
+    }
+  };
+
+  const getApiInfo = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/models/info`);
+      if (response.ok) {
+        const info = await response.json();
+        setApiInfo(info);
+      }
+    } catch (error) {
+      console.log('Could not fetch API info');
+    }
+  };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -93,7 +136,8 @@ const MLPredictionPage: React.FC = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const errorData = await response.json();
+        throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
       }
 
       const result = await response.json();
@@ -159,81 +203,75 @@ const MLPredictionPage: React.FC = () => {
     </motion.div>
   );
 
-  const renderBothModelsResult = (result: BothModelsResponse) => (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="bg-white rounded-xl shadow-lg border border-gray-200 p-6"
-      >
-        <div className="flex items-center space-x-3 mb-6">
-          <div className="p-2 bg-purple-100 rounded-lg">
-            <Target className="h-6 w-6 text-purple-600" />
+  const renderBothModelsResult = (result: BothModelsResponse) => {
+    const hasAnnPrediction = result.ann_prediction && result.models_used.includes('ANN');
+    
+    return (
+      <div className="space-y-6">
+        {/* Show note if ANN model is not available */}
+        {result.note && (
+          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+            <div className="flex items-start gap-3">
+              <Info className="h-5 w-5 text-yellow-600 mt-0.5 flex-shrink-0" />
+              <div>
+                <h4 className="text-yellow-800 font-medium">Model Availability Notice</h4>
+                <p className="text-yellow-700 text-sm mt-1">{result.note}</p>
+              </div>
+            </div>
           </div>
-          <h3 className="text-xl font-semibold text-gray-900">KNN Model</h3>
-        </div>
-        
-        <div className="mb-6">
-          <p className="text-sm font-medium text-gray-600 mb-2">Predicted District:</p>
-          <div className="bg-purple-50 rounded-lg p-4">
-            <p className="text-2xl font-bold text-purple-600">{result.knn_prediction.predicted_district}</p>
-          </div>
-        </div>
-        
-        <div>
-          <p className="text-sm font-medium text-gray-600 mb-4">Confidence Scores:</p>
-          <div className="space-y-2">
-            {renderConfidenceScores(result.knn_prediction.confidence_scores)}
-          </div>
-        </div>
-      </motion.div>
+        )}
 
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.2 }}
-        className="bg-white rounded-xl shadow-lg border border-gray-200 p-6"
-      >
-        <div className="flex items-center space-x-3 mb-6">
-          <div className="p-2 bg-green-100 rounded-lg">
-            <Activity className="h-6 w-6 text-green-600" />
-          </div>
-          <h3 className="text-xl font-semibold text-gray-900">ANN Model</h3>
+        <div className={`grid grid-cols-1 ${hasAnnPrediction ? 'lg:grid-cols-2' : ''} gap-6`}>
+          {/* KNN Model Result */}
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5 }}
+            className="bg-white rounded-xl shadow-lg border border-gray-200 p-6"
+          >
+            <div className="flex items-center space-x-3 mb-6">
+              <div className="p-2 bg-purple-100 rounded-lg">
+                <Target className="h-6 w-6 text-purple-600" />
+              </div>
+              <h3 className="text-xl font-semibold text-gray-900">KNN Model</h3>
+            </div>
+            
+            <div className="mb-6">
+              <p className="text-sm font-medium text-gray-600 mb-2">Predicted District:</p>
+              <div className="bg-purple-50 rounded-lg p-4">
+                <p className="text-2xl font-bold text-purple-600">{result.knn_prediction.predicted_district}</p>
+              </div>
+            </div>
+            
+            <div>
+              <p className="text-sm font-medium text-gray-600 mb-4">Confidence Scores:</p>
+              <div className="space-y-2">
+                {renderConfidenceScores(result.knn_prediction.confidence_scores)}
+              </div>
+            </div>
+          </motion.div>
+
+          
         </div>
-        
-        <div className="mb-6">
-          <p className="text-sm font-medium text-gray-600 mb-2">Predicted District:</p>
-          <div className="bg-green-50 rounded-lg p-4">
-            <p className="text-2xl font-bold text-green-600">{result.ann_prediction.predicted_district}</p>
-          </div>
-        </div>
-        
-        <div>
-          <p className="text-sm font-medium text-gray-600 mb-4">Confidence Scores:</p>
-          <div className="space-y-2">
-            {renderConfidenceScores(result.ann_prediction.confidence_scores)}
-          </div>
-        </div>
-      </motion.div>
-    </div>
-  );
+      </div>
+    );
+  };
 
   const inputFields = [
-    { name: 'station', label: 'Station Name', type: 'text', placeholder: 'Enter station name'  },
-    { name: 'lat', label: 'Latitude', type: 'number', step: '0.000001', placeholder: '11.127123',  },
+    { name: 'station', label: 'Station Name', type: 'text', placeholder: 'Enter station name' },
+    { name: 'lat', label: 'Latitude', type: 'number', step: '0.000001', placeholder: '11.127123' },
     { name: 'lon', label: 'Longitude', type: 'number', step: '0.000001', placeholder: '78.656891' },
     { name: 'k_40', label: 'K-40 (Bq/kg)', type: 'number', step: '0.01', placeholder: '400.5' },
     { name: 'u_238', label: 'U-238 (Bq/kg)', type: 'number', step: '0.01', placeholder: '25.3' },
     { name: 'th_232', label: 'Th-232 (Bq/kg)', type: 'number', step: '0.01', placeholder: '45.7' },
-    { name: 'absorbed_dose_rate', label: 'Absorbed Dose Rate (nGy/h)', type: 'number', step: '0.01', placeholder: '50.2'},
+    { name: 'absorbed_dose_rate', label: 'Absorbed Dose Rate (nGy/h)', type: 'number', step: '0.01', placeholder: '50.2' },
     { name: 'annual_effective_dose', label: 'Annual Effective Dose (µSv/y)', type: 'number', step: '0.01', placeholder: '61.5' },
     { name: 'radium_equivalent_dose', label: 'Radium Equivalent Dose (Bq/kg)', type: 'number', step: '0.01', placeholder: '110.3' },
     { name: 'external_hazard_index', label: 'External Hazard Index', type: 'number', step: '0.001', placeholder: '0.298' },
     { name: 'internal_hazard_index', label: 'Internal Hazard Index', type: 'number', step: '0.001', placeholder: '0.356' },
     { name: 'annual_gonadal_dose_rate', label: 'Annual Gonadal Dose Rate (µSv/y)', type: 'number', step: '0.01', placeholder: '350.2' },
     { name: 'indoor_annual_effective_dose', label: 'Indoor Annual Effective Dose (µSv/y)', type: 'number', step: '0.01', placeholder: '245.6' },
-    { name: 'outdoor_annual_effective_dose', label: 'Outdoor Annual Effective Dose (µSv/y)', type: 'number', step: '0.01', placeholder: '61.5'},
+    { name: 'outdoor_annual_effective_dose', label: 'Outdoor Annual Effective Dose (µSv/y)', type: 'number', step: '0.01', placeholder: '61.5' },
   ];
 
   return (
@@ -251,8 +289,35 @@ const MLPredictionPage: React.FC = () => {
                 <p className="text-gray-600 mt-1">Predict Tamil Nadu districts using machine learning models</p>
               </div>
             </div>
+            
+            {/* Server Status */}
+            <div className="flex items-center gap-2">
+              <Server className="h-5 w-5 text-gray-500" />
+              <span className={`text-sm font-medium ${
+                serverStatus === 'online' ? 'text-green-600' : 
+                serverStatus === 'offline' ? 'text-red-600' : 'text-yellow-600'
+              }`}>
+                {serverStatus === 'online' ? 'Server Online' : 
+                 serverStatus === 'offline' ? 'Server Offline' : 'Checking...'}
+              </span>
+            </div>
           </div>
-      
+          
+          {/* API Info */}
+          {apiInfo && (
+            <div className="bg-blue-50 rounded-lg p-4">
+              <div className="flex items-start gap-3">
+                <CheckCircle className="h-5 w-5 text-blue-600 mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="text-blue-800 font-medium">API Connected</p>
+                  <p className="text-blue-700 text-sm mt-1">
+                    Available models: {apiInfo.available_models.join(', ')} | 
+                    Districts: {apiInfo.districts.length} available
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Input Form */}
@@ -271,8 +336,7 @@ const MLPredictionPage: React.FC = () => {
                 transition={{ duration: 0.3, delay: index * 0.05 }}
                 className="space-y-2"
               >
-                <label className="flex items-center gap-2 text-sm font-medium text-blue-950">
-                  <span className="text-lg"></span>
+                <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
                   {field.label}
                 </label>
                 <input
@@ -282,7 +346,7 @@ const MLPredictionPage: React.FC = () => {
                   onChange={handleInputChange}
                   placeholder={field.placeholder}
                   step={field.step}
-                  className="w-full px-4 py-3 border text-blue-950 border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-400"
+                  className="w-full px-4 py-3 border text-gray-900 border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-400"
                   required
                 />
               </motion.div>
@@ -292,43 +356,23 @@ const MLPredictionPage: React.FC = () => {
           {/* Model Selection */}
           <div className="border-t border-gray-200 pt-8">
             <div className="text-center mb-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">Select Prediction Model</h3>
-              <p className="text-gray-600">Choose which machine learning model to use for prediction</p>
             </div>
             
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 gap-4">
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 onClick={() => handleSubmit('knn')}
-                disabled={loading}
+                disabled={loading || serverStatus !== 'online'}
                 className="flex items-center justify-center gap-3 px-6 py-4 bg-purple-600 text-white font-semibold rounded-lg hover:bg-purple-700 transition-colors shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Target className="h-5 w-5" />
-                {loading && selectedModel === 'knn' ? 'Processing...' : 'KNN Model'}
+                {loading && selectedModel === 'knn' ? 'Processing...' : 'Predict using KNN Model'}
               </motion.button>
               
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => handleSubmit('ann')}
-                disabled={loading}
-                className="flex items-center justify-center gap-3 px-6 py-4 bg-green-600 text-white font-semibold rounded-lg hover:bg-green-700 transition-colors shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Activity className="h-5 w-5" />
-                {loading && selectedModel === 'ann' ? 'Processing...' : 'ANN Model'}
-              </motion.button>
+             
               
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => handleSubmit('both')}
-                disabled={loading}
-                className="flex items-center justify-center gap-3 px-6 py-4 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Zap className="h-5 w-5" />
-                {loading && selectedModel === 'both' ? 'Processing...' : 'Compare Both'}
-              </motion.button>
+           
             </div>
           </div>
         </div>
