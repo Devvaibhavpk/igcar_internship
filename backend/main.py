@@ -27,24 +27,78 @@ app.add_middleware(
 )
 
 # Load models and preprocessors
+import pickle
+import numpy as np
+import os
+import joblib
+import sys
+
+# Global variables to track model availability
+knn_model = None
+ann_model = None
+scaler = None
+label_encoder = None
+
+# Flag to track whether ANN model is available
+ANN_MODEL_AVAILABLE = False
+
+# Create safer loading functions that handle compatibility issues
+def load_model_safely(file_path, required=True):
+    """Load a model with fallback methods to handle version incompatibilities"""
+    if not os.path.exists(file_path):
+        error_msg = f"File not found: {file_path}"
+        logger.error(error_msg)
+        if required:
+            raise FileNotFoundError(error_msg)
+        return None
+        
+    # Try multiple methods to load the model
+    methods = [
+        # Method 1: Use joblib
+        lambda: joblib.load(file_path),
+        # Method 2: Use pickle
+        lambda: pickle.load(open(file_path, 'rb'))
+    ]
+    
+    # Try each method
+    last_error = None
+    for method in methods:
+        try:
+            return method()
+        except Exception as e:
+            last_error = e
+            logger.warning(f"Error loading model: {str(e)}. Trying next method...")
+    
+    # If we get here, all methods failed
+    error_msg = f"Failed to load model {file_path}: {last_error}"
+    logger.error(error_msg)
+    if required:
+        raise Exception(error_msg)
+    return None
+
+# Load required models and preprocessors
 try:
-    with open("district_knn_model.pkl", "rb") as f:
-        knn_model = pickle.load(f)
+    # These models are required for the API to function
+    knn_model = load_model_safely("district_knn_model.pkl", required=True)
+    scaler = load_model_safely("scaler.pkl", required=True)
+    label_encoder = load_model_safely("label_encoder.pkl", required=True)
     
-    with open("district_ann_model.pkl", "rb") as f:
-        ann_model = pickle.load(f)
+    # Try to load ANN model, but don't fail if it's not available
+    try:
+        ann_model = load_model_safely("district_ann_model.pkl", required=False)
+        if ann_model is not None:
+            ANN_MODEL_AVAILABLE = True
+            logger.info("ANN model loaded successfully")
+        else:
+            logger.warning("ANN model could not be loaded - ANN endpoints will be disabled")
+    except Exception as e:
+        logger.warning(f"ANN model loading failed: {e} - ANN endpoints will be disabled")
     
-    with open("scaler.pkl", "rb") as f:
-        scaler = pickle.load(f)
+    logger.info("Required models and preprocessors loaded successfully")
     
-    with open("label_encoder.pkl", "rb") as f:
-        label_encoder = pickle.load(f)
-    
-    logger.info("All models and preprocessors loaded successfully")
-    
-except FileNotFoundError as e:
-    logger.error(f"Model file not found: {e}")
-    raise Exception("Required model files not found. Please ensure all .pkl files are in the same directory.")
+except Exception as e:
+    logger.error(f"Critical model loading error: {e}")
+    raise Exception(f"Failed to load required models: {e}")
 
 # Define input schema
 class RadioactiveData(BaseModel):
@@ -92,7 +146,7 @@ async def health_check():
 async def get_models_info():
     """Get information about loaded models"""
     return {
-        "available_models": ["KNN", "ANN"],
+        "available_models": ["KNN"],
         "districts": label_encoder.classes_.tolist(),
         "features_required": [
             "station", "lat", "lon", "k_40", "u_238", "th_232",
@@ -179,6 +233,13 @@ async def predict_with_knn(data: RadioactiveData):
 @app.post("/predict/ann", response_model=PredictionResponse)
 async def predict_with_ann(data: RadioactiveData):
     """Predict district using ANN model"""
+    # Check if ANN model is available
+    if not ANN_MODEL_AVAILABLE or ann_model is None:
+        raise HTTPException(
+            status_code=503, 
+            detail="ANN model is not available. This could be due to compatibility issues with the model file."
+        )
+        
     try:
         # Prepare input data
         input_features = prepare_input_data(data)
@@ -209,16 +270,32 @@ async def predict_with_ann(data: RadioactiveData):
 
 @app.post("/predict/both")
 async def predict_with_both_models(data: RadioactiveData):
-    """Predict district using both KNN and ANN models"""
+    """Predict district using both KNN and ANN models (if available)"""
     try:
-        # Get predictions from both models
+        # Get KNN prediction (always available)
         knn_result = await predict_with_knn(data)
-        ann_result = await predict_with_ann(data)
         
+        # Check if ANN model is available
+        if ANN_MODEL_AVAILABLE and ann_model is not None:
+            try:
+                ann_result = await predict_with_ann(data)
+                return {
+                    "knn_prediction": knn_result,
+                    "ann_prediction": ann_result,
+                    "input_data": data.dict(),
+                    "models_used": ["KNN", "ANN"]
+                }
+            except Exception as e:
+                logger.warning(f"ANN prediction failed in both endpoint: {e}")
+                # Continue with just KNN if ANN fails
+                pass
+        
+        # Return only KNN if ANN not available
         return {
             "knn_prediction": knn_result,
-            "ann_prediction": ann_result,
-            "input_data": data.dict()
+            "input_data": data.dict(),
+            "models_used": ["KNN"],
+            "note": "ANN model is not available due to compatibility issues. Only KNN predictions are provided."
         }
         
     except Exception as e:
